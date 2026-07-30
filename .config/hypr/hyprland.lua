@@ -317,6 +317,9 @@ hl.bind(mainMod .. " + comma", hl.dsp.layout("swapcol l"))
 hl.bind(mainMod .. " + SHIFT + period", hl.dsp.layout("colresize +conf"))
 hl.bind(mainMod .. " + SHIFT + comma", hl.dsp.layout("colresize -conf"))
 
+-- hyprlock
+hl.bind(mainMod .. " + L", hl.dsp.exec_cmd("hyprlock"))
+
 -- Laptop multimedia keys for volume and LCD brightness
 hl.bind("XF86AudioRaiseVolume", hl.dsp.exec_cmd("wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ 5%+"), { locked = true, repeating = true })
 hl.bind("XF86AudioLowerVolume", hl.dsp.exec_cmd("wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-"),      { locked = true, repeating = true })
