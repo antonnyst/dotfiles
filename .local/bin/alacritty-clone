@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+
+get_active_window_title() {
+    if command -v hyprctl &>/dev/null && [ -n "$HYPRLAND_INSTANCE_SIGNATURE" ]; then
+        hyprctl activewindow -j 2>/dev/null | jq -r '.title // empty'
+    elif command -v swaymsg &>/dev/null && [ -n "$SWAYSOCK" ]; then
+        swaymsg -t get_tree 2>/dev/null | jq -r '.. | select(.focused? == true) | .name // empty'
+    elif command -v xdotool &>/dev/null && [ -n "$DISPLAY" ]; then
+        xdotool getactivewindow getwindowname 2>/dev/null
+    fi
+}
+
+TITLE=$(get_active_window_title)
+LOCAL_HOST="$(hostname)"
+
+IS_SSH=false
+
+# 1. Match explicit prefix "ALACRITTY_SSH:user@host:path"
+if [[ "$TITLE" =~ ALACRITTY_SSH:([^:]+):(.*) ]]; then
+    TARGET="${BASH_REMATCH[1]}"
+    REMOTE_PATH="${BASH_REMATCH[2]}"
+    IS_SSH=true
+
+# 2. Match standard "user@host:path" ONLY if host is not local
+elif [[ "$TITLE" =~ ^([^@]+)@([^:]+):(.*)$ ]]; then
+    USER_PART="${BASH_REMATCH[1]}"
+    HOST_PART="${BASH_REMATCH[2]}"
+    REMOTE_PATH="${BASH_REMATCH[3]}"
+
+    if [[ "$HOST_PART" != "$LOCAL_HOST" && "$HOST_PART" != "$HOSTNAME" && "$HOST_PART" != "localhost" ]]; then
+        TARGET="${USER_PART}@${HOST_PART}"
+        IS_SSH=true
+    fi
+fi
+
+if [ "$IS_SSH" = true ]; then
+    # Trim whitespace
+    REMOTE_PATH=$(echo "$REMOTE_PATH" | xargs)
+
+    # Expand literal tilde '~' so remote bash evaluates it as $HOME
+    if [[ "$REMOTE_PATH" == "~"* ]]; then
+        TARGET_CMD="cd \"\$HOME${REMOTE_PATH#\~}\""
+    else
+        TARGET_CMD="cd $(printf %q "$REMOTE_PATH")"
+    fi
+
+    # Launch new Alacritty window, SSH in, and cd into the active remote path
+    alacritty -e ssh -t "$TARGET" "$TARGET_CMD 2>/dev/null; exec \$SHELL -l" &
+    exit 0
+fi
+
+# Local fallback: Open local Alacritty inheriting current path
+alacritty --working-directory "$PWD" &
