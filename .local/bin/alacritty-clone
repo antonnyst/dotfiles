@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 
+# Retrieve active window title
 get_active_window_title() {
     if command -v hyprctl &>/dev/null && [ -n "$HYPRLAND_INSTANCE_SIGNATURE" ]; then
         hyprctl activewindow -j 2>/dev/null | jq -r '.title // empty'
@@ -10,18 +11,97 @@ get_active_window_title() {
     fi
 }
 
+# Retrieve active window PID
+get_active_window_pid() {
+    if command -v hyprctl &>/dev/null && [ -n "$HYPRLAND_INSTANCE_SIGNATURE" ]; then
+        hyprctl activewindow -j 2>/dev/null | jq -r '.pid // empty'
+    elif command -v swaymsg &>/dev/null && [ -n "$SWAYSOCK" ]; then
+        swaymsg -t get_tree 2>/dev/null | jq -r '.. | select(.focused? == true) | .pid // empty'
+    elif command -v xdotool &>/dev/null && [ -n "$DISPLAY" ]; then
+        xdotool getactivewindow getwindowpid 2>/dev/null
+    fi
+}
+
+# Recursively search for an ssh process running under a parent PID
+find_ssh_process() {
+    local parent_pid="$1"
+    [ -z "$parent_pid" ] && return 1
+
+    local children
+    children=$(pgrep -P "$parent_pid" 2>/dev/null)
+
+    for child in $children; do
+        local comm
+        comm=$(ps -p "$child" -o comm= 2>/dev/null)
+        if [ "$comm" = "ssh" ]; then
+            echo "$child"
+            return 0
+        fi
+        
+        local found
+        found=$(find_ssh_process "$child")
+        if [ -n "$found" ]; then
+            echo "$found"
+            return 0
+        fi
+    done
+}
+
+# Extract destination target from /proc/<pid>/cmdline
+get_ssh_target_from_pid() {
+    local ssh_pid="$1"
+    [ -z "$ssh_pid" ] && return 1
+
+    local args=()
+    while IFS= read -r -d '' arg; do
+        args+=("$arg")
+    done < "/proc/$ssh_pid/cmdline"
+
+    local skip_next=false
+    for ((i=1; i<${#args[@]}; i++)); do
+        local a="${args[i]}"
+        if [ "$skip_next" = true ]; then
+            skip_next=false
+            continue
+        fi
+        case "$a" in
+            -p|-i|-e|-c|-F|-o|-S|-L|-R|-D) skip_next=true ;;
+            -* ) ;; # Skip boolean flags
+            * ) echo "$a"; return 0 ;;
+        esac
+    done
+}
+
+# Query remote /proc to get CWD of opencode or active shell
+get_remote_cwd() {
+    local target="$1"
+    [ -z "$target" ] && return 1
+
+    ssh -o ConnectTimeout=2 -o BatchMode=yes "$target" '
+        # Find opencode PID first, fallback to user shell
+        pid=$(pgrep -u "$(whoami)" -n -x opencode 2>/dev/null)
+        if [ -z "$pid" ]; then
+            pid=$(pgrep -u "$(whoami)" -n -E "bash|zsh|fish|tmux" 2>/dev/null)
+        fi
+        if [ -n "$pid" ]; then
+            readlink "/proc/$pid/cwd" 2>/dev/null
+        fi
+    ' 2>/dev/null
+}
+
 TITLE=$(get_active_window_title)
+WIN_PID=$(get_active_window_pid)
 LOCAL_HOST="$(hostname)"
 
 IS_SSH=false
+TARGET=""
+REMOTE_PATH=""
 
-# 1. Match explicit prefix "ALACRITTY_SSH:user@host:path"
+# Strategy 1: Title Regex Matching
 if [[ "$TITLE" =~ ALACRITTY_SSH:([^:]+):(.*) ]]; then
     TARGET="${BASH_REMATCH[1]}"
     REMOTE_PATH="${BASH_REMATCH[2]}"
     IS_SSH=true
-
-# 2. Match standard "user@host:path" ONLY if host is not local
 elif [[ "$TITLE" =~ ^([^@]+)@([^:]+):(.*)$ ]]; then
     USER_PART="${BASH_REMATCH[1]}"
     HOST_PART="${BASH_REMATCH[2]}"
@@ -33,21 +113,34 @@ elif [[ "$TITLE" =~ ^([^@]+)@([^:]+):(.*)$ ]]; then
     fi
 fi
 
+# Strategy 2: Process Tree Fallback + Remote /proc Lookup
+if [ "$IS_SSH" = false ] && [ -n "$WIN_PID" ]; then
+    SSH_PID=$(find_ssh_process "$WIN_PID")
+    if [ -n "$SSH_PID" ]; then
+        TARGET=$(get_ssh_target_from_pid "$SSH_PID")
+        if [ -n "$TARGET" ]; then
+            IS_SSH=true
+            # Inspect working directory directly from the remote server
+            REMOTE_PATH=$(get_remote_cwd "$TARGET")
+        fi
+    fi
+fi
+
+# Launch Terminal
 if [ "$IS_SSH" = true ]; then
-    # Trim whitespace
     REMOTE_PATH=$(echo "$REMOTE_PATH" | xargs)
 
-    # Expand literal tilde '~' so remote bash evaluates it as $HOME
     if [[ "$REMOTE_PATH" == "~"* ]]; then
         TARGET_CMD="cd \"\$HOME${REMOTE_PATH#\~}\""
-    else
+    elif [ -n "$REMOTE_PATH" ]; then
         TARGET_CMD="cd $(printf %q "$REMOTE_PATH")"
+    else
+        TARGET_CMD="cd \$HOME"
     fi
 
-    # Launch new Alacritty window, SSH in, and cd into the active remote path
     alacritty -e ssh -t "$TARGET" "$TARGET_CMD 2>/dev/null; exec \$SHELL -l" &
     exit 0
 fi
 
-# Local fallback: Open local Alacritty inheriting current path
+# Local Fallback
 alacritty --working-directory "$PWD" &
