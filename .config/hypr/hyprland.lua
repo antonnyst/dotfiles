@@ -306,7 +306,11 @@ hl.bind(mainMod .. " + SHIFT + PRINT", hl.dsp.exec_cmd("hyprshot -m region --cli
 hl.bind(mainMod .. " + SHIFT + W", hl.dsp.exec_cmd("~/.config/hypr/scripts/paper.sh"))
 
 -- music scratchpad bind
-hl.bind(mainMod .. " + X", hl.dsp.workspace.toggle_special("music"))
+hl.bind(mainMod .. " + X", function()
+    hl.dispatch(hl.dsp.workspace.toggle_special("music"))
+    hl.dispatch(hl.dsp.window.center())
+end)
+
 
 -- dismiss notifs
 hl.bind(mainMod .. " + TAB", hl.dsp.exec_cmd("hyprctl dismissnotify 1"))
@@ -370,9 +374,8 @@ hl.window_rule({
 -- music special workspace
 hl.workspace_rule({
     workspace = "special:music",
-    on_created_empty = "[float; move (monitor_w*0.303125) (monitor_h*0.15); size (monitor_w*0.39375) (monitor_h*0.7)] alacritty -e ncspot"
+    on_created_empty = "[float; size (monitor_w*0.39375) (monitor_h*0.7); center] alacritty -e ncspot"
 })
-
 
 hl.config({
   ecosystem = {
